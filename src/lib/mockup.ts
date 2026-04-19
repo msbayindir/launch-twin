@@ -1,6 +1,11 @@
 import { GoogleGenAI } from "@google/genai";
 
-export type DemoChannel = "product_hunt" | "linkedin" | "x" | "email";
+export type DemoChannel =
+  | "product_hunt"
+  | "linkedin"
+  | "x"
+  | "email"
+  | "partnership";
 export type AssetStatus = "pending" | "generating" | "ready" | "error";
 
 export type LaunchOutput = {
@@ -57,6 +62,23 @@ export type GrowthOutput = {
   modeCards: GrowthModeCard[];
 };
 
+export type PartnershipOutput = {
+  suggestedPartner: {
+    company: string;
+    whyFit: string;
+    partnershipModel: string;
+  };
+  launchCompanyPitch: string[];
+  jointValueProps: string[];
+  meetingFlow: string[];
+  objectionHandling: string[];
+  visualConcepts: Array<{
+    title: string;
+    goal: string;
+    sceneBrief: string;
+  }>;
+};
+
 export type MockupAsset = {
   id: string;
   title: string;
@@ -80,11 +102,12 @@ export type MockupProgress = {
 export type StrategyOutput = {
   launch: LaunchOutput;
   growth: GrowthOutput;
+  partnership: PartnershipOutput;
   visualTheme: string;
   motifKeywords: string[];
 };
 
-export const CRITICAL_ASSET_IDS = new Set(["ph-1", "li-1", "em-1"]);
+export const CRITICAL_ASSET_IDS = new Set(["ph-1", "li-1", "em-1", "ptn-1"]);
 
 export function clip(value: unknown, max = 280): string {
   if (typeof value !== "string") return "";
@@ -115,7 +138,7 @@ export function resolveImageModels(): string[] {
 
 export function normalizeChannels(value: unknown): DemoChannel[] {
   if (!Array.isArray(value)) {
-    return ["product_hunt", "linkedin", "x", "email"];
+    return ["product_hunt", "linkedin", "x", "email", "partnership"];
   }
 
   const mapped = value
@@ -128,11 +151,14 @@ export function normalizeChannels(value: unknown): DemoChannel[] {
       if (item.includes("mail") || item.includes("e-posta") || item.includes("email")) {
         return "email";
       }
+      if (item.includes("partner")) return "partnership";
       return null;
     })
     .filter((item): item is DemoChannel => item !== null);
 
-  return mapped.length > 0 ? Array.from(new Set(mapped)) : ["product_hunt", "linkedin", "x", "email"];
+  return mapped.length > 0
+    ? Array.from(new Set(mapped))
+    : ["product_hunt", "linkedin", "x", "email", "partnership"];
 }
 
 function extractJsonPayload(raw: string): string {
@@ -152,7 +178,40 @@ function asStringArray(value: unknown, fallback: string[]): string[] {
   return list.length > 0 ? list : fallback;
 }
 
+function asObjectArray<T>(value: unknown, fallback: T[]): T[] {
+  if (!Array.isArray(value)) return fallback;
+  const list = value.filter((item): item is T => typeof item === "object" && item !== null);
+  return list.length > 0 ? list : fallback;
+}
+
+function suggestPartnerCompany(productName: string): {
+  company: string;
+  whyFit: string;
+  partnershipModel: string;
+} {
+  const name = productName.toLowerCase();
+  if (name.includes("linear")) {
+    return {
+      company: "Figma",
+      whyFit:
+        "Design-to-delivery handoff acisini birlikte cozen tamamlayici bir isbirligi firsati var.",
+      partnershipModel:
+        "Co-marketing + deep integration narrative + ortak webinar ve case study paketi.",
+    };
+  }
+
+  return {
+    company: "HubSpot",
+    whyFit:
+      "Erken asama ekiplerin growth operasyonunu hizlandiran, tamamlayici dagitim ve entegrasyon sinerjisi sunar.",
+    partnershipModel:
+      "Marketplace integration + ortak icerik serisi + pipeline bazli ortak kampanya.",
+  };
+}
+
 export function fallbackStrategy(productName: string, corePromise: string): StrategyOutput {
+  const suggestedPartner = suggestPartnerCompany(productName);
+
   return {
     launch: {
       positioning: `${productName} launch ve growth sureclerini tek panelde birlestirir; ekiplerin daha hizli ve tutarli GTM cikmasini saglar.`,
@@ -251,6 +310,50 @@ export function fallbackStrategy(productName: string, corePromise: string): Stra
         },
       ],
     },
+    partnership: {
+      suggestedPartner,
+      launchCompanyPitch: [
+        `${productName} launch ve growth ciktilarini tek panelde toplar; ekipler daha az operasyonla daha hizli pazara cikar.`,
+        "Kanal bazli tutarli gorsel + metin sistemi sayesinde is ortaklarinin ortak kampanya kalitesi standardize olur.",
+        "Haftalik growth dongusu ile ortaklik sonrasi etki olculebilir, sadece kampanya degil sonuc satilir.",
+      ],
+      jointValueProps: [
+        `${suggestedPartner.company} + ${productName} birlikte fikirden canli kampanyaya gecisi hizlandirir.`,
+        "Ortak musteriye daha dusuk CAC ve daha hizli activation deneyimi sunulur.",
+        "Ortak pazarlama paketleri tekrarlanabilir bir co-sell motoruna donusur.",
+      ],
+      meetingFlow: [
+        "1) Ortak problem tanimi ve hedef segment uyumu",
+        "2) Demo: launch paketi + growth dashboard canli akisi",
+        "3) Ortak kampanya blueprint'i ve rol dagilimi",
+        "4) Basari metrikleri, pilot plan ve timeline onayi",
+      ],
+      objectionHandling: [
+        "Risk: ekiplerin operasyon yuku artar -> Cevap: tek panel ve otomatik paket uretimiyle ek efor azalir.",
+        "Risk: marka tutarliligi bozulur -> Cevap: brand lock + kanal template sistemiyle tutarlilik korunur.",
+        "Risk: etki olculemez -> Cevap: KPI paneli ve haftalik hipotez dongusuyle sonuclar net raporlanir.",
+      ],
+      visualConcepts: [
+        {
+          title: "Joint Value Cover",
+          goal: "Iki firmanin birlikte sundugu degeri ilk dakikada netlestirmek",
+          sceneBrief:
+            "Iki urun arayuzunun baglandigi premium split-screen kompozisyon, strategic partnership hissi",
+        },
+        {
+          title: "Integration Workflow",
+          goal: "Teknik ve is akis entegrasyonunu sade sekilde gostermek",
+          sceneBrief:
+            "Kaynak sistemden launch ve growth katmanina akan veri ve task akisi, modern diagram hissi",
+        },
+        {
+          title: "ROI & Execution Board",
+          goal: "Toplanti sonunda ticari etkileri ve pilot plani ikna edici gostermek",
+          sceneBrief:
+            "KPI panosu, pipeline ilerleyisi ve ortak kampanya kazanclarini vurgulayan executive dashboard sahnesi",
+        },
+      ],
+    },
     visualTheme: "premium minimal SaaS visuals with editorial contrast",
     motifKeywords: ["dashboard", "conversion uplift", "workflow clarity", "team velocity"],
   };
@@ -312,6 +415,22 @@ Return only strict JSON with this shape:
       {"mode":"AUTO","title":"Tam Otomatik","description":"string","recommended":true},
       {"mode":"MANUAL","title":"Manuel Kontrol","description":"string","recommended":false},
       {"mode":"HYBRID","title":"Hibrit","description":"string","recommended":false}
+    ]
+  },
+  "partnership": {
+    "suggestedPartner": {
+      "company": "string",
+      "whyFit": "string",
+      "partnershipModel": "string"
+    },
+    "launchCompanyPitch": ["3 strings"],
+    "jointValueProps": ["3 strings"],
+    "meetingFlow": ["4 strings"],
+    "objectionHandling": ["3 strings"],
+    "visualConcepts": [
+      {"title":"string","goal":"string","sceneBrief":"string"},
+      {"title":"string","goal":"string","sceneBrief":"string"},
+      {"title":"string","goal":"string","sceneBrief":"string"}
     ]
   },
   "visualTheme": "string",
@@ -413,6 +532,54 @@ Context:
                 }))
               : defaultStrategy.growth.modeCards,
         },
+        partnership: {
+          suggestedPartner: {
+            company:
+              clip(parsed.partnership?.suggestedPartner?.company, 60) ||
+              defaultStrategy.partnership.suggestedPartner.company,
+            whyFit:
+              clip(parsed.partnership?.suggestedPartner?.whyFit, 200) ||
+              defaultStrategy.partnership.suggestedPartner.whyFit,
+            partnershipModel:
+              clip(parsed.partnership?.suggestedPartner?.partnershipModel, 180) ||
+              defaultStrategy.partnership.suggestedPartner.partnershipModel,
+          },
+          launchCompanyPitch: asStringArray(
+            parsed.partnership?.launchCompanyPitch,
+            defaultStrategy.partnership.launchCompanyPitch,
+          ).slice(0, 3),
+          jointValueProps: asStringArray(
+            parsed.partnership?.jointValueProps,
+            defaultStrategy.partnership.jointValueProps,
+          ).slice(0, 3),
+          meetingFlow: asStringArray(
+            parsed.partnership?.meetingFlow,
+            defaultStrategy.partnership.meetingFlow,
+          ).slice(0, 4),
+          objectionHandling: asStringArray(
+            parsed.partnership?.objectionHandling,
+            defaultStrategy.partnership.objectionHandling,
+          ).slice(0, 3),
+          visualConcepts: asObjectArray(
+            parsed.partnership?.visualConcepts,
+            defaultStrategy.partnership.visualConcepts,
+          )
+            .slice(0, 3)
+            .map((item, index) => ({
+              title:
+                clip((item as { title?: string }).title, 60) ||
+                defaultStrategy.partnership.visualConcepts[index]?.title ||
+                `Partnership Visual ${index + 1}`,
+              goal:
+                clip((item as { goal?: string }).goal, 160) ||
+                defaultStrategy.partnership.visualConcepts[index]?.goal ||
+                "",
+              sceneBrief:
+                clip((item as { sceneBrief?: string }).sceneBrief, 200) ||
+                defaultStrategy.partnership.visualConcepts[index]?.sceneBrief ||
+                "",
+            })),
+        },
         visualTheme: clip(parsed.visualTheme, 120) || defaultStrategy.visualTheme,
         motifKeywords: asStringArray(parsed.motifKeywords, defaultStrategy.motifKeywords).slice(0, 4),
       };
@@ -426,6 +593,13 @@ Context:
 
       if (strategy.launch.x.thread.length < 4) {
         strategy.launch.x.thread = [...strategy.launch.x.thread, ...defaultStrategy.launch.x.thread].slice(0, 4);
+      }
+
+      if (strategy.partnership.visualConcepts.length < 3) {
+        strategy.partnership.visualConcepts = [
+          ...strategy.partnership.visualConcepts,
+          ...defaultStrategy.partnership.visualConcepts,
+        ].slice(0, 3);
       }
 
       selectedTextModel = model;
@@ -493,7 +667,20 @@ export function buildAssetManifest(input: {
     status: "pending",
   };
 
-  return [...phAssets, ...linkedinAssets, ...xAssets, emailAsset];
+  const partnershipAssets: MockupAsset[] = input.strategy.partnership.visualConcepts.map(
+    (concept, index) => ({
+      id: `ptn-${index + 1}`,
+      title: `Partnership Visual ${index + 1}: ${concept.title}`,
+      channel: "partnership",
+      type: "partnership_meeting",
+      aspectRatio: "16:9",
+      prompt: `${base} Partnership meeting visual ${index + 1}. Title: ${concept.title}. Goal: ${concept.goal}. Scene brief: ${concept.sceneBrief}. Executive presentation quality, no text overlay.`,
+      priority: index === 0 ? 1 : 4,
+      status: "pending",
+    }),
+  );
+
+  return [...phAssets, ...linkedinAssets, ...xAssets, emailAsset, ...partnershipAssets];
 }
 
 export function computeProgress(assets: MockupAsset[], phase: string): MockupProgress {

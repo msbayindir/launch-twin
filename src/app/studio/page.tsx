@@ -1,10 +1,12 @@
 "use client";
 
-import { FormEvent, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
-type DemoChannel = "product_hunt" | "linkedin" | "x" | "email";
+type DemoChannel = "product_hunt" | "linkedin" | "x" | "email" | "partnership";
 type AssetStatus = "pending" | "generating" | "ready" | "error";
-type TabKey = "launch" | "growth" | "assets";
+type Stage = "launch" | "growth" | "partnership";
+type StageStatus = "idle" | "running" | "done" | "error";
+type TabKey = "launch" | "growth" | "partnership" | "assets";
 
 type LaunchOutput = {
   positioning: string;
@@ -54,6 +56,23 @@ type GrowthOutput = {
   }>;
 };
 
+type PartnershipOutput = {
+  suggestedPartner: {
+    company: string;
+    whyFit: string;
+    partnershipModel: string;
+  };
+  launchCompanyPitch: string[];
+  jointValueProps: string[];
+  meetingFlow: string[];
+  objectionHandling: string[];
+  visualConcepts: Array<{
+    title: string;
+    goal: string;
+    sceneBrief: string;
+  }>;
+};
+
 type MockupAsset = {
   id: string;
   title: string;
@@ -68,30 +87,33 @@ type MockupAsset = {
   model?: string;
 };
 
-type MockupApiResponse = {
-  launch: LaunchOutput;
-  growth: GrowthOutput;
+type MetaInfo = {
+  textModel: string;
+  textModelFallbacks: string[];
+  imageModelFallbacks: string[];
+  channels: DemoChannel[];
+  visualTheme: string;
+  motifKeywords: string[];
+  textError: string | null;
+};
+
+type StageApiResponse = {
+  stage: Stage | "all";
+  launch: LaunchOutput | null;
+  growth: GrowthOutput | null;
+  partnership: PartnershipOutput | null;
   assets: MockupAsset[];
   progress: {
     generated: number;
     total: number;
     phase: string;
   };
-  meta: {
-    textModel: string;
-    textModelFallbacks: string[];
-    imageModelFallbacks: string[];
-    channels: DemoChannel[];
-    visualTheme: string;
-    motifKeywords: string[];
-    textError: string | null;
-  };
+  meta: MetaInfo;
   error?: string;
 };
 
 type AssetGenerateResponse = {
   assetId: string;
-  channel: string;
   status: AssetStatus;
   imageDataUrl: string | null;
   error: string | null;
@@ -99,13 +121,24 @@ type AssetGenerateResponse = {
   errorMessage?: string;
 };
 
-const availableChannels = ["Product Hunt", "LinkedIn", "X", "E-posta"];
+type StageState = Record<Stage, StageStatus>;
+
+type SystemState = {
+  launch: LaunchOutput | null;
+  growth: GrowthOutput | null;
+  partnership: PartnershipOutput | null;
+  assets: MockupAsset[];
+  meta: MetaInfo | null;
+};
+
+const availableChannels = ["Product Hunt", "LinkedIn", "X", "E-posta", "Partnership"];
 
 function normalizeChannelTag(value: string): DemoChannel {
   const lower = value.toLowerCase();
   if (lower.includes("product")) return "product_hunt";
   if (lower.includes("linkedin")) return "linkedin";
   if (lower === "x" || lower.includes("twitter")) return "x";
+  if (lower.includes("partner")) return "partnership";
   return "email";
 }
 
@@ -113,17 +146,8 @@ function mapChannelLabel(channel: DemoChannel): string {
   if (channel === "product_hunt") return "Product Hunt";
   if (channel === "linkedin") return "LinkedIn";
   if (channel === "x") return "X";
+  if (channel === "partnership") return "Partnership";
   return "E-posta";
-}
-
-function progressFromAssets(assets: MockupAsset[], phase = "generating-remaining-assets") {
-  const generated = assets.filter((asset) => asset.status === "ready").length;
-  const total = assets.length;
-  return {
-    generated,
-    total,
-    phase: generated === total ? "all-assets-ready" : phase,
-  };
 }
 
 function ratioStyle(aspectRatio: string): string {
@@ -139,6 +163,33 @@ function statusTone(status: AssetStatus): string {
   return "border-zinc-300 bg-zinc-100 text-zinc-700";
 }
 
+function stageTone(status: StageStatus): string {
+  if (status === "done") return "border-emerald-300 bg-emerald-50 text-emerald-800";
+  if (status === "running") return "border-amber-300 bg-amber-50 text-amber-800";
+  if (status === "error") return "border-red-300 bg-red-50 text-red-800";
+  return "border-zinc-300 bg-zinc-100 text-zinc-700";
+}
+
+function computeProgress(assets: MockupAsset[]) {
+  const total = assets.length;
+  const generated = assets.filter((asset) => asset.status === "ready").length;
+  return {
+    generated,
+    total,
+    phase: total > 0 && generated === total ? "all-assets-ready" : "staged-generation",
+  };
+}
+
+function mergeAssets(current: MockupAsset[], incoming: MockupAsset[]): MockupAsset[] {
+  const map = new Map<string, MockupAsset>();
+  for (const item of current) map.set(item.id, item);
+  for (const item of incoming) {
+    const prev = map.get(item.id);
+    map.set(item.id, prev ? { ...prev, ...item } : item);
+  }
+  return Array.from(map.values()).sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+}
+
 export default function StudioPage() {
   const [productName, setProductName] = useState("Linear");
   const [productUrl, setProductUrl] = useState("https://linear.app");
@@ -151,28 +202,37 @@ export default function StudioPage() {
   const [visualDirection, setVisualDirection] = useState(
     "Premium minimal SaaS arayuzu, koyu zemin ve net tipografi, urun dashboard odakli modern kompozisyon",
   );
-  const [channels, setChannels] = useState<string[]>([
-    "Product Hunt",
-    "LinkedIn",
-    "X",
-    "E-posta",
-  ]);
+  const [channels, setChannels] = useState<string[]>(availableChannels);
 
   const [activeTab, setActiveTab] = useState<TabKey>("launch");
   const [selectedLinkedInAssetId, setSelectedLinkedInAssetId] = useState<string | null>(null);
   const [lightboxAssetId, setLightboxAssetId] = useState<string | null>(null);
 
-  const [loading, setLoading] = useState(false);
+  const [stageState, setStageState] = useState<StageState>({
+    launch: "idle",
+    growth: "idle",
+    partnership: "idle",
+  });
+  const [runningFullSequence, setRunningFullSequence] = useState(false);
   const [queueRunning, setQueueRunning] = useState(false);
   const [regeneratingAssetId, setRegeneratingAssetId] = useState<string | null>(null);
-  const [result, setResult] = useState<MockupApiResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const [system, setSystem] = useState<SystemState>({
+    launch: null,
+    growth: null,
+    partnership: null,
+    assets: [],
+    meta: null,
+  });
 
   const runIdRef = useRef(0);
 
+  const progress = useMemo(() => computeProgress(system.assets), [system.assets]);
+
   const linkedInAssets = useMemo(
-    () => result?.assets.filter((asset) => asset.channel === "linkedin") ?? [],
-    [result],
+    () => system.assets.filter((asset) => asset.channel === "linkedin"),
+    [system.assets],
   );
 
   const selectedLinkedInAsset = useMemo(
@@ -184,14 +244,46 @@ export default function StudioPage() {
   );
 
   const lightboxAsset = useMemo(
-    () => result?.assets.find((asset) => asset.id === lightboxAssetId) ?? null,
-    [result, lightboxAssetId],
+    () => system.assets.find((asset) => asset.id === lightboxAssetId) ?? null,
+    [system.assets, lightboxAssetId],
   );
+
+  const assetsByChannel = useMemo(() => {
+    const base = {
+      productHunt: [] as MockupAsset[],
+      linkedin: [] as MockupAsset[],
+      x: [] as MockupAsset[],
+      email: [] as MockupAsset[],
+      partnership: [] as MockupAsset[],
+    };
+
+    for (const asset of system.assets) {
+      if (asset.channel === "product_hunt") base.productHunt.push(asset);
+      if (asset.channel === "linkedin") base.linkedin.push(asset);
+      if (asset.channel === "x") base.x.push(asset);
+      if (asset.channel === "email") base.email.push(asset);
+      if (asset.channel === "partnership") base.partnership.push(asset);
+    }
+
+    return base;
+  }, [system.assets]);
 
   function toggleChannel(channel: string) {
     setChannels((prev) =>
       prev.includes(channel) ? prev.filter((item) => item !== channel) : [...prev, channel],
     );
+  }
+
+  function resetSystem() {
+    runIdRef.current += 1;
+    setError(null);
+    setQueueRunning(false);
+    setRegeneratingAssetId(null);
+    setStageState({ launch: "idle", growth: "idle", partnership: "idle" });
+    setSystem({ launch: null, growth: null, partnership: null, assets: [], meta: null });
+    setActiveTab("launch");
+    setSelectedLinkedInAssetId(null);
+    setLightboxAssetId(null);
   }
 
   async function generateSingleAsset(asset: MockupAsset) {
@@ -207,39 +299,13 @@ export default function StudioPage() {
     });
 
     const data = (await response.json()) as AssetGenerateResponse;
-
     if (!response.ok) {
-      throw new Error(data.errorMessage || "Asset generation failed.");
+      throw new Error(data.errorMessage || data.error || "Asset generation failed.");
     }
-
     return data;
   }
 
-  function mergeAssetResult(
-    previous: MockupApiResponse,
-    assetId: string,
-    payload: { status: AssetStatus; imageDataUrl?: string | null; error?: string | null; model?: string | null },
-    phase = "generating-remaining-assets",
-  ): MockupApiResponse {
-    const assets = previous.assets.map((asset) => {
-      if (asset.id !== assetId) return asset;
-      return {
-        ...asset,
-        status: payload.status,
-        imageDataUrl: payload.imageDataUrl ?? asset.imageDataUrl,
-        error: payload.error ?? undefined,
-        model: payload.model ?? asset.model,
-      };
-    });
-
-    return {
-      ...previous,
-      assets,
-      progress: progressFromAssets(assets, phase),
-    };
-  }
-
-  async function runRemainingQueue(initialRunId: number, assets: MockupAsset[]) {
+  async function runQueueForAssets(runId: number, assets: MockupAsset[]) {
     const queue = assets
       .filter((asset) => asset.status === "pending")
       .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
@@ -252,7 +318,7 @@ export default function StudioPage() {
 
     await new Promise<void>((resolve) => {
       const pump = () => {
-        if (runIdRef.current !== initialRunId) {
+        if (runIdRef.current !== runId) {
           resolve();
           return;
         }
@@ -266,34 +332,46 @@ export default function StudioPage() {
           const asset = queue[cursor++];
           active += 1;
 
-          setResult((prev) => {
-            if (!prev || runIdRef.current !== initialRunId) return prev;
-            return mergeAssetResult(prev, asset.id, { status: "generating" });
-          });
+          setSystem((prev) => ({
+            ...prev,
+            assets: prev.assets.map((item) =>
+              item.id === asset.id ? { ...item, status: "generating", error: undefined } : item,
+            ),
+          }));
 
           generateSingleAsset(asset)
-            .then((data) => {
-              setResult((prev) => {
-                if (!prev || runIdRef.current !== initialRunId) return prev;
-                return mergeAssetResult(prev, asset.id, {
-                  status: data.status,
-                  imageDataUrl: data.imageDataUrl,
-                  error: data.error,
-                  model: data.model,
-                });
-              });
+            .then((generated) => {
+              setSystem((prev) => ({
+                ...prev,
+                assets: prev.assets.map((item) =>
+                  item.id === asset.id
+                    ? {
+                        ...item,
+                        status: generated.status,
+                        imageDataUrl: generated.imageDataUrl ?? item.imageDataUrl,
+                        error: generated.error ?? undefined,
+                        model: generated.model ?? item.model,
+                      }
+                    : item,
+                ),
+              }));
             })
             .catch((queueError) => {
-              setResult((prev) => {
-                if (!prev || runIdRef.current !== initialRunId) return prev;
-                return mergeAssetResult(prev, asset.id, {
-                  status: "error",
-                  error:
-                    queueError instanceof Error
-                      ? queueError.message
-                      : "Unknown generation error",
-                });
-              });
+              setSystem((prev) => ({
+                ...prev,
+                assets: prev.assets.map((item) =>
+                  item.id === asset.id
+                    ? {
+                        ...item,
+                        status: "error",
+                        error:
+                          queueError instanceof Error
+                            ? queueError.message
+                            : "Unknown queue generation error",
+                      }
+                    : item,
+                ),
+              }));
             })
             .finally(() => {
               active -= 1;
@@ -305,26 +383,15 @@ export default function StudioPage() {
       pump();
     });
 
-    setQueueRunning(false);
-    setResult((prev) => {
-      if (!prev || runIdRef.current !== initialRunId) return prev;
-      return {
-        ...prev,
-        progress: progressFromAssets(prev.assets, "all-assets-ready"),
-      };
-    });
+    if (runIdRef.current === runId) {
+      setQueueRunning(false);
+    }
   }
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
-    setLoading(true);
+  async function runStage(stage: Stage): Promise<boolean> {
     setError(null);
-    setActiveTab("launch");
-    setResult(null);
-    setQueueRunning(false);
+    setStageState((prev) => ({ ...prev, [stage]: "running" }));
 
-    runIdRef.current += 1;
     const currentRunId = runIdRef.current;
 
     try {
@@ -332,6 +399,7 @@ export default function StudioPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          stage,
           productName,
           productUrl,
           audience,
@@ -341,110 +409,137 @@ export default function StudioPage() {
         }),
       });
 
-      const data = (await response.json()) as MockupApiResponse;
+      const data = (await response.json()) as StageApiResponse;
 
       if (!response.ok) {
-        throw new Error(data.error || "System generation failed.");
+        throw new Error(data.error || `${stage} stage failed.`);
       }
 
-      if (runIdRef.current !== currentRunId) return;
+      if (runIdRef.current !== currentRunId) return false;
 
-      setResult(data);
+      setSystem((prev) => {
+        const mergedAssets = mergeAssets(prev.assets, data.assets);
+        return {
+          launch: data.launch ?? prev.launch,
+          growth: data.growth ?? prev.growth,
+          partnership: data.partnership ?? prev.partnership,
+          assets: mergedAssets,
+          meta: data.meta ?? prev.meta,
+        };
+      });
 
       const firstLinkedInAsset = data.assets.find((asset) => asset.channel === "linkedin");
       if (firstLinkedInAsset) {
         setSelectedLinkedInAssetId(firstLinkedInAsset.id);
       }
 
-      await runRemainingQueue(currentRunId, data.assets);
-    } catch (requestError) {
-      if (runIdRef.current !== currentRunId) return;
-      setError(
-        requestError instanceof Error ? requestError.message : "Unexpected error occurred.",
-      );
-    } finally {
+      await runQueueForAssets(currentRunId, data.assets);
+
       if (runIdRef.current === currentRunId) {
-        setLoading(false);
+        setStageState((prev) => ({ ...prev, [stage]: "done" }));
       }
+      return true;
+    } catch (stageError) {
+      if (runIdRef.current !== currentRunId) return false;
+      setStageState((prev) => ({ ...prev, [stage]: "error" }));
+      setError(stageError instanceof Error ? stageError.message : `Unknown ${stage} error`);
+      return false;
     }
   }
 
+  async function runFullSequence() {
+    resetSystem();
+    const currentRunId = runIdRef.current;
+    setRunningFullSequence(true);
+
+    const launchOk = await runStage("launch");
+    if (runIdRef.current !== currentRunId || !launchOk) {
+      setRunningFullSequence(false);
+      return;
+    }
+
+    const growthOk = await runStage("growth");
+    if (runIdRef.current !== currentRunId || !growthOk) {
+      setRunningFullSequence(false);
+      return;
+    }
+
+    await runStage("partnership");
+    setRunningFullSequence(false);
+  }
+
   async function handleRegenerateAsset(assetId: string) {
-    if (!result) return;
-    const asset = result.assets.find((item) => item.id === assetId);
+    const asset = system.assets.find((item) => item.id === assetId);
     if (!asset) return;
 
     setRegeneratingAssetId(asset.id);
-    setResult((prev) => {
-      if (!prev) return prev;
-      return mergeAssetResult(prev, asset.id, { status: "generating", error: null });
-    });
+    setSystem((prev) => ({
+      ...prev,
+      assets: prev.assets.map((item) =>
+        item.id === asset.id ? { ...item, status: "generating", error: undefined } : item,
+      ),
+    }));
 
     try {
-      const data = await generateSingleAsset(asset);
-      setResult((prev) => {
-        if (!prev) return prev;
-        return mergeAssetResult(prev, asset.id, {
-          status: data.status,
-          imageDataUrl: data.imageDataUrl,
-          error: data.error,
-          model: data.model,
-        });
-      });
+      const generated = await generateSingleAsset(asset);
+      setSystem((prev) => ({
+        ...prev,
+        assets: prev.assets.map((item) =>
+          item.id === asset.id
+            ? {
+                ...item,
+                status: generated.status,
+                imageDataUrl: generated.imageDataUrl ?? item.imageDataUrl,
+                error: generated.error ?? undefined,
+                model: generated.model ?? item.model,
+              }
+            : item,
+        ),
+      }));
     } catch (regenError) {
-      setResult((prev) => {
-        if (!prev) return prev;
-        return mergeAssetResult(prev, asset.id, {
-          status: "error",
-          error: regenError instanceof Error ? regenError.message : "Regeneration failed.",
-        });
-      });
+      setSystem((prev) => ({
+        ...prev,
+        assets: prev.assets.map((item) =>
+          item.id === asset.id
+            ? {
+                ...item,
+                status: "error",
+                error:
+                  regenError instanceof Error
+                    ? regenError.message
+                    : "Unknown regeneration error",
+              }
+            : item,
+        ),
+      }));
     } finally {
       setRegeneratingAssetId(null);
     }
   }
 
-  const launchAssetsByChannel = useMemo(() => {
-    if (!result) {
-      return {
-        productHunt: [] as MockupAsset[],
-        linkedin: [] as MockupAsset[],
-        x: [] as MockupAsset[],
-        email: [] as MockupAsset[],
-      };
-    }
-
-    return {
-      productHunt: result.assets.filter((asset) => asset.channel === "product_hunt"),
-      linkedin: result.assets.filter((asset) => asset.channel === "linkedin"),
-      x: result.assets.filter((asset) => asset.channel === "x"),
-      email: result.assets.filter((asset) => asset.channel === "email"),
-    };
-  }, [result]);
-
   const tabs: Array<{ key: TabKey; label: string }> = [
     { key: "launch", label: "Launch" },
     { key: "growth", label: "Growth" },
+    { key: "partnership", label: "Partnership" },
     { key: "assets", label: "Assets Inspector" },
   ];
 
   return (
     <div className="space-y-8">
       <section className="surface p-8 sm:p-10">
-        <span className="label-chip">Gemini full system</span>
+        <span className="label-chip">Gemini modular pipeline</span>
         <h1 className="mt-4 text-4xl font-semibold tracking-tight">
-          Launch Twin V5 Demo Studio
+          Launch Twin V5 Stage Runner
         </h1>
         <p className="mt-3 max-w-3xl leading-relaxed text-[var(--ink-1)]">
-          Start Full System ile tek tikta launch + growth paketini olustur.
-          Metinler ve kritik gorseller once gelir, kalan assetler arka planda
-          asamali tamamlanir.
+          Tum sistemleri ister tek tek ister full sequence olarak deneyebilirsin.
+          Her stage kendi ciktisini uretir ve onceki stage&apos;e bagimli olmadan calisir.
         </p>
       </section>
 
       <section className="grid gap-6 lg:grid-cols-[1.1fr_1fr]">
-        <form onSubmit={onSubmit} className="surface space-y-4 p-6">
-          <h2 className="text-xl font-semibold">Launch Brief</h2>
+        <div className="surface space-y-4 p-6">
+          <h2 className="text-xl font-semibold">Brief</h2>
 
           <label className="block text-sm font-medium">
             Product Name
@@ -515,89 +610,112 @@ export default function StudioPage() {
             </div>
           </fieldset>
 
-          <button type="submit" className="btn-primary w-full" disabled={loading}>
-            {loading ? "System starting..." : "Start Full System"}
-          </button>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={resetSystem}
+              disabled={runningFullSequence || queueRunning}
+            >
+              Reset
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={runFullSequence}
+              disabled={runningFullSequence || queueRunning}
+            >
+              {runningFullSequence ? "Running full sequence..." : "Run Full Sequence"}
+            </button>
+          </div>
+        </div>
+
+        <section className="surface space-y-4 p-6">
+          <h2 className="text-xl font-semibold">Stage Controls</h2>
+
+          <div className="grid gap-3">
+            {([
+              ["launch", "1) Run Launch"],
+              ["growth", "2) Run Growth"],
+              ["partnership", "3) Run Partnership"],
+            ] as Array<[Stage, string]>).map(([stage, label]) => (
+              <div key={stage} className="rounded-2xl border border-black/10 bg-white/85 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-semibold">{label}</p>
+                  <span
+                    className={`rounded-full border px-2 py-1 text-xs font-medium ${stageTone(stageState[stage])}`}
+                  >
+                    {stageState[stage]}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn-primary mt-3 w-full"
+                  onClick={() => runStage(stage)}
+                  disabled={
+                    runningFullSequence ||
+                    queueRunning ||
+                    stageState[stage] === "running"
+                  }
+                >
+                  {stageState[stage] === "running" ? "Running..." : label}
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-2xl border border-black/10 bg-white/80 p-4">
+            <p className="font-mono text-xs uppercase tracking-wider text-[var(--ink-1)]">Progress</p>
+            <p className="mt-2 text-2xl font-semibold">
+              {progress.generated} / {progress.total}
+            </p>
+            <p className="text-sm text-[var(--ink-1)]">phase: {progress.phase}</p>
+            <div className="mt-3 h-2 rounded-full bg-black/10">
+              <div
+                className="h-2 rounded-full bg-[var(--accent)]"
+                style={{
+                  width: `${
+                    progress.total === 0
+                      ? 4
+                      : Math.max(4, (progress.generated / progress.total) * 100)
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+
+          {system.meta ? (
+            <p className="text-xs text-[var(--ink-1)]">text model: {system.meta.textModel}</p>
+          ) : null}
 
           {error ? (
             <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
               {error}
             </p>
           ) : null}
-        </form>
 
-        <section className="surface space-y-4 p-6">
-          <h2 className="text-xl font-semibold">System Status</h2>
-
-          {!result ? (
-            <p className="text-sm leading-relaxed text-[var(--ink-1)]">
-              Brief&apos;i doldurup Start Full System&apos;e basinca Launch, Growth ve
-              Assets Inspector sekmeleri aktif olacak.
-            </p>
-          ) : (
-            <>
-              <div className="rounded-2xl border border-black/10 bg-white/80 p-4">
-                <p className="font-mono text-xs uppercase tracking-wider text-[var(--ink-1)]">
-                  Progress
-                </p>
-                <p className="mt-2 text-2xl font-semibold">
-                  {result.progress.generated} / {result.progress.total}
-                </p>
-                <p className="text-sm text-[var(--ink-1)]">phase: {result.progress.phase}</p>
-                <div className="mt-3 h-2 rounded-full bg-black/10">
-                  <div
-                    className="h-2 rounded-full bg-[var(--accent)]"
-                    style={{
-                      width: `${Math.max(
-                        4,
-                        (result.progress.generated / Math.max(1, result.progress.total)) * 100,
-                      )}%`,
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <article className="rounded-2xl border border-black/10 bg-white/80 p-4">
-                  <p className="text-xs font-medium uppercase tracking-wider text-[var(--ink-1)]">
-                    Text Model
-                  </p>
-                  <p className="mt-1 text-sm font-semibold">{result.meta.textModel}</p>
-                </article>
-                <article className="rounded-2xl border border-black/10 bg-white/80 p-4">
-                  <p className="text-xs font-medium uppercase tracking-wider text-[var(--ink-1)]">
-                    Queue
-                  </p>
-                  <p className="mt-1 text-sm font-semibold">
-                    {queueRunning ? "Generating remaining assets" : "Idle"}
-                  </p>
-                </article>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {tabs.map((tab) => (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => setActiveTab(tab.key)}
-                    className={`rounded-full border px-4 py-2 text-sm font-medium transition ${
-                      activeTab === tab.key
-                        ? "border-[var(--accent)] bg-[rgba(15,143,121,0.15)] text-[var(--accent-strong)]"
-                        : "border-black/15 bg-white text-[var(--ink-1)]"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
+          <div className="flex flex-wrap gap-2">
+            {tabs.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                className={`rounded-full border px-4 py-2 text-sm font-medium transition ${
+                  activeTab === tab.key
+                    ? "border-[var(--accent)] bg-[rgba(15,143,121,0.15)] text-[var(--accent-strong)]"
+                    : "border-black/15 bg-white text-[var(--ink-1)]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </section>
       </section>
 
-      {result ? (
-        <section className="surface p-6 sm:p-8">
-          {activeTab === "launch" ? (
+      <section className="surface p-6 sm:p-8">
+        {activeTab === "launch" ? (
+          system.launch ? (
             <div className="space-y-8">
               <h2 className="text-2xl font-semibold">Launch Outputs</h2>
 
@@ -606,39 +724,40 @@ export default function StudioPage() {
                   <p className="font-mono text-xs uppercase tracking-wider text-[var(--ink-1)]">
                     Positioning
                   </p>
-                  <p className="mt-2 text-sm leading-relaxed">{result.launch.positioning}</p>
+                  <p className="mt-2 text-sm leading-relaxed">{system.launch.positioning}</p>
                 </div>
                 <div className="rounded-2xl border border-black/10 bg-white/85 p-5">
                   <p className="font-mono text-xs uppercase tracking-wider text-[var(--ink-1)]">
                     Product Hunt
                   </p>
                   <p className="mt-2 text-sm">
-                    <strong>Tagline:</strong> {result.launch.productHunt.tagline}
+                    <strong>Tagline:</strong> {system.launch.productHunt.tagline}
                   </p>
                   <p className="mt-2 text-sm">
-                    <strong>Maker comment:</strong> {result.launch.productHunt.makerFirstComment}
+                    <strong>Maker comment:</strong> {system.launch.productHunt.makerFirstComment}
                   </p>
                   <p className="mt-2 text-sm">
-                    <strong>Summary:</strong> {result.launch.productHunt.launchSummary}
+                    <strong>Summary:</strong> {system.launch.productHunt.launchSummary}
                   </p>
                 </div>
               </article>
 
               <article className="rounded-2xl border border-black/10 bg-white/85 p-5">
                 <h3 className="text-lg font-semibold">LinkedIn Vertical Carousel (8 slides)</h3>
-                <p className="mt-1 text-sm text-[var(--ink-1)]">
-                  Dikey carousel viewer: filmstrip + buyuk onizleme
-                </p>
-
                 <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_220px]">
                   <button
                     type="button"
                     className="w-full text-left"
-                    onClick={() => selectedLinkedInAsset?.imageDataUrl && setLightboxAssetId(selectedLinkedInAsset.id)}
+                    onClick={() =>
+                      selectedLinkedInAsset?.imageDataUrl &&
+                      setLightboxAssetId(selectedLinkedInAsset.id)
+                    }
                   >
                     <div
                       className={`w-full overflow-hidden rounded-2xl border border-black/10 bg-white ${
-                        selectedLinkedInAsset ? ratioStyle(selectedLinkedInAsset.aspectRatio) : "aspect-[4/5]"
+                        selectedLinkedInAsset
+                          ? ratioStyle(selectedLinkedInAsset.aspectRatio)
+                          : "aspect-[4/5]"
                       }`}
                     >
                       {selectedLinkedInAsset?.imageDataUrl ? (
@@ -650,16 +769,14 @@ export default function StudioPage() {
                         />
                       ) : (
                         <div className="flex h-full items-center justify-center text-sm text-[var(--ink-1)]">
-                          {selectedLinkedInAsset?.status === "generating"
-                            ? "Generating slide..."
-                            : "Slide preview not ready"}
+                          {selectedLinkedInAsset?.status || "Slide preview not ready"}
                         </div>
                       )}
                     </div>
                   </button>
 
                   <div className="grid max-h-[620px] grid-cols-2 gap-2 overflow-auto lg:grid-cols-1">
-                    {linkedInAssets.map((asset) => (
+                    {assetsByChannel.linkedin.map((asset) => (
                       <button
                         key={asset.id}
                         type="button"
@@ -689,270 +806,215 @@ export default function StudioPage() {
                   </div>
                 </div>
               </article>
+            </div>
+          ) : (
+            <p className="text-sm text-[var(--ink-1)]">Launch stage henuz calismadi.</p>
+          )
+        ) : null}
 
-              <article className="space-y-4">
-                <h3 className="text-lg font-semibold">Channel Visual Galleries</h3>
+        {activeTab === "growth" ? (
+          system.growth ? (
+            <div className="space-y-8">
+              <h2 className="text-2xl font-semibold">Growth Weekly Loop</h2>
+              <article className="rounded-2xl border border-black/10 bg-white/85 p-5">
+                <p className="text-sm leading-relaxed">{system.growth.summary}</p>
+              </article>
 
-                <div className="grid gap-6 lg:grid-cols-2">
-                  <div>
-                    <p className="mb-2 text-sm font-semibold">Product Hunt (6)</p>
-                    <div className="grid grid-cols-2 gap-3">
-                      {launchAssetsByChannel.productHunt.map((asset) => (
-                        <button
-                          key={asset.id}
-                          type="button"
-                          onClick={() => asset.imageDataUrl && setLightboxAssetId(asset.id)}
-                          className={`overflow-hidden rounded-xl border border-black/10 bg-white ${ratioStyle(asset.aspectRatio)}`}
-                        >
-                          {asset.imageDataUrl ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img src={asset.imageDataUrl} alt={asset.title} className="h-full w-full object-cover" />
-                          ) : (
-                            <div className="flex h-full items-center justify-center text-xs text-[var(--ink-1)]">
-                              {asset.status}
-                            </div>
-                          )}
-                        </button>
-                      ))}
-                    </div>
+              <article className="grid gap-3 md:grid-cols-3">
+                {system.growth.kpis.map((kpi) => (
+                  <div key={kpi.id} className="rounded-2xl border border-black/10 bg-white/85 p-4">
+                    <p className="text-xs uppercase tracking-wider text-[var(--ink-1)]">{kpi.label}</p>
+                    <p className="mt-2 text-2xl font-semibold">{kpi.value}</p>
+                    <p className="text-sm font-medium text-emerald-700">{kpi.delta}</p>
+                    <p className="mt-2 text-xs text-[var(--ink-1)]">{kpi.insight}</p>
                   </div>
-
-                  <div>
-                    <p className="mb-2 text-sm font-semibold">X Thread Visuals (4)</p>
-                    <div className="grid grid-cols-2 gap-3">
-                      {launchAssetsByChannel.x.map((asset) => (
-                        <button
-                          key={asset.id}
-                          type="button"
-                          onClick={() => asset.imageDataUrl && setLightboxAssetId(asset.id)}
-                          className={`overflow-hidden rounded-xl border border-black/10 bg-white ${ratioStyle(asset.aspectRatio)}`}
-                        >
-                          {asset.imageDataUrl ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img src={asset.imageDataUrl} alt={asset.title} className="h-full w-full object-cover" />
-                          ) : (
-                            <div className="flex h-full items-center justify-center text-xs text-[var(--ink-1)]">
-                              {asset.status}
-                            </div>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <p className="mb-2 text-sm font-semibold">Email Hero</p>
-                  {launchAssetsByChannel.email[0] ? (
-                    <button
-                      type="button"
-                      onClick={() => launchAssetsByChannel.email[0].imageDataUrl && setLightboxAssetId(launchAssetsByChannel.email[0].id)}
-                      className={`overflow-hidden rounded-xl border border-black/10 bg-white ${ratioStyle(launchAssetsByChannel.email[0].aspectRatio)}`}
-                    >
-                      {launchAssetsByChannel.email[0].imageDataUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={launchAssetsByChannel.email[0].imageDataUrl}
-                          alt={launchAssetsByChannel.email[0].title}
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-full items-center justify-center text-sm text-[var(--ink-1)]">
-                          {launchAssetsByChannel.email[0].status}
-                        </div>
-                      )}
-                    </button>
-                  ) : null}
-                </div>
+                ))}
               </article>
 
               <article className="grid gap-4 lg:grid-cols-3">
-                <div className="rounded-2xl border border-black/10 bg-white/85 p-4">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-1)]">
-                    LinkedIn Hook
-                  </p>
-                  <p className="mt-2 text-sm">{result.launch.linkedin.hook}</p>
-                </div>
-                <div className="rounded-2xl border border-black/10 bg-white/85 p-4">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-1)]">
-                    Email Subject + Preheader
-                  </p>
-                  <p className="mt-2 text-sm">
-                    {result.launch.email.subject}
-                    <br />
-                    <span className="text-[var(--ink-1)]">{result.launch.email.preheader}</span>
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-black/10 bg-white/85 p-4">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-1)]">
-                    X Thread Outline
-                  </p>
-                  <p className="mt-2 text-sm">{result.launch.x.thread.join("  •  ")}</p>
-                </div>
+                {system.growth.modeCards.map((mode) => (
+                  <div
+                    key={mode.mode}
+                    className={`rounded-2xl border p-4 ${
+                      mode.recommended
+                        ? "border-[var(--accent)] bg-[rgba(15,143,121,0.12)]"
+                        : "border-black/10 bg-white/85"
+                    }`}
+                  >
+                    <p className="text-xs uppercase tracking-wider text-[var(--ink-1)]">{mode.mode}</p>
+                    <p className="mt-1 text-sm font-semibold">{mode.title}</p>
+                    <p className="mt-2 text-xs text-[var(--ink-1)]">{mode.description}</p>
+                  </div>
+                ))}
               </article>
             </div>
-          ) : null}
+          ) : (
+            <p className="text-sm text-[var(--ink-1)]">Growth stage henuz calismadi.</p>
+          )
+        ) : null}
 
-          {activeTab === "growth" ? (
+        {activeTab === "partnership" ? (
+          system.partnership ? (
             <div className="space-y-8">
-              <h2 className="text-2xl font-semibold">Growth Weekly Loop</h2>
+              <h2 className="text-2xl font-semibold">Partnership Opportunity</h2>
 
-              <article className="rounded-2xl border border-black/10 bg-white/85 p-5">
-                <p className="text-sm leading-relaxed text-[var(--ink-0)]">{result.growth.summary}</p>
-              </article>
-
-              <article>
-                <h3 className="mb-3 text-lg font-semibold">Post-launch KPI Panel</h3>
-                <div className="grid gap-3 md:grid-cols-3">
-                  {result.growth.kpis.map((kpi) => (
-                    <div key={kpi.id} className="rounded-2xl border border-black/10 bg-white/85 p-4">
-                      <p className="text-xs uppercase tracking-wider text-[var(--ink-1)]">{kpi.label}</p>
-                      <p className="mt-2 text-2xl font-semibold">{kpi.value}</p>
-                      <p className="text-sm font-medium text-emerald-700">{kpi.delta}</p>
-                      <p className="mt-2 text-xs text-[var(--ink-1)]">{kpi.insight}</p>
-                    </div>
-                  ))}
+              <article className="grid gap-4 lg:grid-cols-3">
+                <div className="rounded-2xl border border-black/10 bg-white/85 p-5 lg:col-span-2">
+                  <p className="font-mono text-xs uppercase tracking-wider text-[var(--ink-1)]">
+                    Suggested Partner Company
+                  </p>
+                  <p className="mt-2 text-2xl font-semibold">
+                    {system.partnership.suggestedPartner.company}
+                  </p>
+                  <p className="mt-2 text-sm text-[var(--ink-1)]">
+                    {system.partnership.suggestedPartner.whyFit}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-black/10 bg-white/85 p-5">
+                  <p className="font-mono text-xs uppercase tracking-wider text-[var(--ink-1)]">
+                    Partnership Model
+                  </p>
+                  <p className="mt-2 text-sm leading-relaxed">
+                    {system.partnership.suggestedPartner.partnershipModel}
+                  </p>
                 </div>
               </article>
 
               <article className="grid gap-4 lg:grid-cols-2">
                 <div className="rounded-2xl border border-black/10 bg-white/85 p-5">
-                  <h3 className="text-lg font-semibold">Winning Signals</h3>
+                  <h3 className="text-lg font-semibold">Launch Firm Pitch</h3>
                   <ul className="mt-3 space-y-2 text-sm text-[var(--ink-1)]">
-                    {result.growth.winningSignals.map((signal) => (
-                      <li key={signal}>• {signal}</li>
+                    {system.partnership.launchCompanyPitch.map((item) => (
+                      <li key={item}>• {item}</li>
                     ))}
                   </ul>
                 </div>
 
                 <div className="rounded-2xl border border-black/10 bg-white/85 p-5">
-                  <h3 className="text-lg font-semibold">Next Actions</h3>
+                  <h3 className="text-lg font-semibold">Joint Value Props</h3>
                   <ul className="mt-3 space-y-2 text-sm text-[var(--ink-1)]">
-                    {result.growth.nextActions.map((action) => (
-                      <li key={action}>• {action}</li>
+                    {system.partnership.jointValueProps.map((item) => (
+                      <li key={item}>• {item}</li>
                     ))}
                   </ul>
                 </div>
               </article>
 
               <article>
-                <h3 className="mb-3 text-lg font-semibold">Weekly Hypotheses</h3>
-                <div className="grid gap-3 lg:grid-cols-3">
-                  {result.growth.weeklyHypotheses.map((hypothesis) => (
-                    <div key={hypothesis.title} className="rounded-2xl border border-black/10 bg-white/85 p-4">
-                      <p className="text-sm font-semibold">{hypothesis.title}</p>
-                      <p className="mt-2 text-xs text-[var(--ink-1)]">Reason: {hypothesis.reason}</p>
-                      <p className="mt-2 text-xs text-[var(--ink-1)]">
-                        Experiment: {hypothesis.experiment}
-                      </p>
-                      <p className="mt-2 text-xs font-medium text-emerald-700">
-                        Expected: {hypothesis.expectedImpact}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              </article>
-
-              <article>
-                <h3 className="mb-3 text-lg font-semibold">Mode Selector</h3>
-                <div className="grid gap-3 md:grid-cols-3">
-                  {result.growth.modeCards.map((mode) => (
-                    <div
-                      key={mode.mode}
-                      className={`rounded-2xl border p-4 ${
-                        mode.recommended
-                          ? "border-[var(--accent)] bg-[rgba(15,143,121,0.12)]"
-                          : "border-black/10 bg-white/85"
-                      }`}
-                    >
-                      <p className="text-xs uppercase tracking-wider text-[var(--ink-1)]">{mode.mode}</p>
-                      <p className="mt-1 text-sm font-semibold">{mode.title}</p>
-                      <p className="mt-2 text-xs text-[var(--ink-1)]">{mode.description}</p>
-                    </div>
-                  ))}
-                </div>
-              </article>
-            </div>
-          ) : null}
-
-          {activeTab === "assets" ? (
-            <div className="space-y-6">
-              <h2 className="text-2xl font-semibold">Assets Inspector</h2>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                {(["product_hunt", "linkedin", "x", "email"] as DemoChannel[]).map((channel) => {
-                  const list = result.assets.filter((asset) => asset.channel === channel);
-                  const ready = list.filter((asset) => asset.status === "ready").length;
-                  return (
-                    <article key={channel} className="rounded-2xl border border-black/10 bg-white/85 p-4">
-                      <p className="text-xs uppercase tracking-wider text-[var(--ink-1)]">
-                        {mapChannelLabel(channel)}
-                      </p>
-                      <p className="mt-2 text-xl font-semibold">
-                        {ready}/{list.length}
-                      </p>
-                    </article>
-                  );
-                })}
-              </div>
-
-              <div className="grid gap-4 lg:grid-cols-2">
-                {result.assets.map((asset) => (
-                  <article key={asset.id} className="rounded-2xl border border-black/10 bg-white/85 p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-semibold">{asset.title}</p>
-                        <p className="text-xs text-[var(--ink-1)]">
-                          {mapChannelLabel(asset.channel)} • {asset.aspectRatio} • {asset.id}
-                        </p>
+                <h3 className="mb-3 text-lg font-semibold">Partnership Visual Pack</h3>
+                <div className="grid gap-4 md:grid-cols-3">
+                  {assetsByChannel.partnership.map((asset, index) => (
+                    <div key={asset.id} className="rounded-2xl border border-black/10 bg-white/85 p-3">
+                      <div
+                        className={`overflow-hidden rounded-xl border border-black/10 ${ratioStyle(
+                          asset.aspectRatio,
+                        )}`}
+                      >
+                        {asset.imageDataUrl ? (
+                          <button
+                            type="button"
+                            className="h-full w-full"
+                            onClick={() => setLightboxAssetId(asset.id)}
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={asset.imageDataUrl}
+                              alt={asset.title}
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                        ) : (
+                          <div className="flex h-full items-center justify-center text-xs text-[var(--ink-1)]">
+                            {asset.status}
+                          </div>
+                        )}
                       </div>
-                      <span
-                        className={`rounded-full border px-2 py-1 text-xs font-medium ${statusTone(asset.status)}`}
-                      >
-                        {asset.status}
-                      </span>
+                      <p className="mt-2 text-sm font-semibold">
+                        {system.partnership?.visualConcepts[index]?.title || asset.title}
+                      </p>
                     </div>
-
-                    <div className={`mt-3 overflow-hidden rounded-xl border border-black/10 bg-white ${ratioStyle(asset.aspectRatio)}`}>
-                      {asset.imageDataUrl ? (
-                        <button
-                          type="button"
-                          className="h-full w-full"
-                          onClick={() => setLightboxAssetId(asset.id)}
-                        >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={asset.imageDataUrl} alt={asset.title} className="h-full w-full object-cover" />
-                        </button>
-                      ) : (
-                        <div className="flex h-full items-center justify-center px-4 text-center text-xs text-[var(--ink-1)]">
-                          {asset.error ? `Error: ${asset.error}` : "Preview not ready"}
-                        </div>
-                      )}
-                    </div>
-
-                    <p className="mt-3 line-clamp-3 text-xs text-[var(--ink-1)]">{asset.prompt}</p>
-
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleRegenerateAsset(asset.id)}
-                        disabled={regeneratingAssetId === asset.id}
-                        className="btn-secondary px-3 py-2 text-xs"
-                      >
-                        {regeneratingAssetId === asset.id ? "Regenerating..." : "Regenerate"}
-                      </button>
-                      {asset.model ? (
-                        <span className="rounded-full border border-black/10 bg-white px-2 py-1 text-xs text-[var(--ink-1)]">
-                          model: {asset.model}
-                        </span>
-                      ) : null}
-                    </div>
-                  </article>
-                ))}
-              </div>
+                  ))}
+                </div>
+              </article>
             </div>
-          ) : null}
-        </section>
-      ) : null}
+          ) : (
+            <p className="text-sm text-[var(--ink-1)]">Partnership stage henuz calismadi.</p>
+          )
+        ) : null}
+
+        {activeTab === "assets" ? (
+          <div className="space-y-6">
+            <h2 className="text-2xl font-semibold">Assets Inspector</h2>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              {(
+                ["product_hunt", "linkedin", "x", "email", "partnership"] as DemoChannel[]
+              ).map((channel) => {
+                const list = system.assets.filter((asset) => asset.channel === channel);
+                const ready = list.filter((asset) => asset.status === "ready").length;
+                return (
+                  <article key={channel} className="rounded-2xl border border-black/10 bg-white/85 p-4">
+                    <p className="text-xs uppercase tracking-wider text-[var(--ink-1)]">
+                      {mapChannelLabel(channel)}
+                    </p>
+                    <p className="mt-2 text-xl font-semibold">
+                      {ready}/{list.length}
+                    </p>
+                  </article>
+                );
+              })}
+            </div>
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              {system.assets.map((asset) => (
+                <article key={asset.id} className="rounded-2xl border border-black/10 bg-white/85 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold">{asset.title}</p>
+                      <p className="text-xs text-[var(--ink-1)]">
+                        {mapChannelLabel(asset.channel)} • {asset.aspectRatio} • {asset.id}
+                      </p>
+                    </div>
+                    <span className={`rounded-full border px-2 py-1 text-xs font-medium ${statusTone(asset.status)}`}>
+                      {asset.status}
+                    </span>
+                  </div>
+
+                  <div className={`mt-3 overflow-hidden rounded-xl border border-black/10 bg-white ${ratioStyle(asset.aspectRatio)}`}>
+                    {asset.imageDataUrl ? (
+                      <button type="button" className="h-full w-full" onClick={() => setLightboxAssetId(asset.id)}>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={asset.imageDataUrl} alt={asset.title} className="h-full w-full object-cover" />
+                      </button>
+                    ) : (
+                      <div className="flex h-full items-center justify-center px-4 text-center text-xs text-[var(--ink-1)]">
+                        {asset.error ? `Error: ${asset.error}` : "Preview not ready"}
+                      </div>
+                    )}
+                  </div>
+
+                  <p className="mt-3 line-clamp-3 text-xs text-[var(--ink-1)]">{asset.prompt}</p>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleRegenerateAsset(asset.id)}
+                      disabled={regeneratingAssetId === asset.id}
+                      className="btn-secondary px-3 py-2 text-xs"
+                    >
+                      {regeneratingAssetId === asset.id ? "Regenerating..." : "Regenerate"}
+                    </button>
+                    {asset.model ? (
+                      <span className="rounded-full border border-black/10 bg-white px-2 py-1 text-xs text-[var(--ink-1)]">
+                        model: {asset.model}
+                      </span>
+                    ) : null}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </section>
 
       {lightboxAsset?.imageDataUrl ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6">

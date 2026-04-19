@@ -3,9 +3,12 @@
 Next.js tabanlı, Gemini odaklı bir ürün mockup'ı:
 - Modern landing page
 - `studio` ekranında tek tıkla Launch + Growth tam paket üretimi
+- Stage runner: Launch -> Growth -> Partnership sirayla ve ayri ayri calistirilabilir
+- Partner firma önerisi + B2B is gorusmesi icin partnership pitch paketi
 - Sahte auth (`/login`, `/signup`)
 - Kurumsal sayfa (`/biz-kimiz`)
 - Aşamalı asset üretim kuyruğu + lightbox + LinkedIn dikey carousel viewer
+- Partnership sekmesi: ortaklik gerekcesi, meeting flow, objection handling ve 3 gorusme gorseli
 - API:
   - `POST /api/generate/mockup` (launch copy + growth report + asset manifest + kritik görseller)
   - `POST /api/generate/mockup/asset` (tekil asset üretimi)
